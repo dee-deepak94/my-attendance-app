@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FUSS Face Attendance</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#764ba2">
+    <style>
+        * { margin:0; padding:0; box-sizing:border-box; }
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height:100vh; padding:10px;
+        }
+        .centered-container {
+            min-height:100vh; display:flex; flex-direction:column; justify-content:center; align-items:center;
+        }
+        .card {
+            background: rgba(255,255,255,0.97);
+            border-radius: 18px; box-shadow:0 8px 36px rgba(0,0,0,0.1);
+            padding:38px 34px; width:100%; max-width:370px;
+            margin: 10px 0;
+        }
+        .brand { font-size:2.4rem;
+            font-weight:bold;
+            background: linear-gradient(45deg, #667eea, #764ba2);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            text-align:center;
+            margin-bottom:20px;
+        }
+        .input-group { margin-bottom:18px; }
+        .input-group label { font-size:15px; font-weight:600; display:block; margin-bottom:8px; color:#444; }
+        .input-group input, .input-group select {
+            width:100%; padding:10px 12px; border-radius:7px; border:1.5px solid #d8d8da;
+            background:#f9faff; font-size:15px;
+        }
+        .input-group input:focus { outline:none; border-color:#667eea; }
+        .btn-wide {
+            width:100%; background: linear-gradient(45deg,#667eea,#764ba2);
+            color:white; border:none; padding:12px 0; border-radius:8px; font-weight:700;
+            font-size:16px; cursor:pointer; margin-top:12px;
+            transition: box-shadow .22s, transform .22s;
+        }
+        .btn-wide:active { transform:scale(.97); }
+        .btn-gray { background: #eaf0f8; color: #667eea; }
+        .status { text-align:center;margin-top:14px;font-size:15px;color:#222 }
+        video, canvas { border-radius:11px; width:100%; max-height:260px; object-fit:cover; background:#111; }
+        .face-info { margin-top:10px; padding:8px 0; background:#f9faff; border-radius:5px;
+            color:#354; font-size:16px; text-align:center;}
+        .hidden { display:none !important;}
+        .photo-preview { width:80px; height:80px; border-radius:50%; object-fit:cover; border:3px solid #667eea; display:block; margin:auto;}
+        .flex-row { display:flex; gap:8px; }
+        .attendance-table { margin-top:24px;width:100%;border-collapse:collapse;font-size:13px;}
+        .attendance-table th,.attendance-table td { border:1px solid #e0e0e0;padding:8px 10px; }
+        .attendance-table th { background: #667eea; color:white; font-weight:600; }
+        .attendance-table tr:nth-child(even) { background:#f3f7fe;}
+        .attendance-table img { width:30px; height:30px; border-radius:50%;}
+        .logout-btn { background: linear-gradient(45deg,#fd7e14,#dc3545); color:white;padding:9px 0;}
+        .export-btn { background:linear-gradient(45deg, #28a745, #20c997);}
+        @media (max-width:500px){
+            .card{max-width:98vw;padding:22px 5vw;}
+            video,canvas{max-height:180px;}
+        }
+    </style>
+</head>
+<body>
+    <div id="app"></div>
+    <script>
+    // Core Data handlers
+    function save(key, val) { localStorage.setItem(key, JSON.stringify(val)); }
+    function load(key) { try { return JSON.parse(localStorage.getItem(key)||'[]'); }catch{ return []; } }
+    function formatDate(t) { const z=new Date(t); return z.toLocaleDateString() }
+    function formatTime(t) { if(!t) return "-"; return (new Date(t)).toLocaleTimeString(); }
+
+    // App State
+    let employees = load('employees');        // [{id,name,pass,department,position,photo}]
+    let attendances = load('attendances');    // [{empid, date, timeIn, timeOut, duration}]
+    let currentUser = null;
+    let cameraStream = null;
+    let facePhoto = null;
+
+    // Util - Notify
+    function notify(msg, type='info', t=2200) {
+        const n = document.createElement('div');
+        n.style="position:fixed;top:23px;left:50%;transform:translateX(-50%);font-weight:700;background:"+(type=='error'?'#dc3545':'#4caf50')+";color:white;padding:10px 20px;border-radius:12px;z-index:88";
+        n.innerText=msg;document.body.appendChild(n); setTimeout(()=>n.remove(),t);
+    }
+
+    // Renders
+    function renderLogin() {
+        document.getElementById('app').innerHTML = `
+            <div class="centered-container">
+            <div class="card" id="login-card">
+                <div class="brand">FUSS Face Attendance</div>
+                <form id="login-form" autocomplete="off">
+                  <div class="input-group">
+                    <label>Employee ID</label>
+                    <input type="text" required id="lid">
+                  </div>
+                  <div class="input-group">
+                    <label>Password</label>
+                    <input type="password" required id="lpass">
+                  </div>
+                  <button class="btn-wide" type="submit">Login</button>
+                  <button class="btn-wide btn-gray" type="button" id="goto-register">Register New</button>
+                </form>
+            </div>
+            </div>
+        `;
+        document.getElementById('goto-register').onclick = renderRegister;
+        document.getElementById('login-form').onsubmit = (e) => {
+            e.preventDefault();
+            const id = document.getElementById('lid').value.trim();
+            const pass = document.getElementById('lpass').value;
+            const user = employees.find(u=>u.id===id && u.pass===pass);
+            if (!user) { notify("Incorrect credentials!","error"); return; }
+            currentUser = user;
+            renderAttendance();
+        };
+    }
+
+    function renderRegister() {
+        document.getElementById('app').innerHTML = `
+            <div class="centered-container">
+            <div class="card" id="reg-card">
+                <div class="brand">Register Employee</div>
+                <form id="reg-form" autocomplete="off">
+                    <div class="input-group">
+                        <label>Name</label>
+                        <input type="text" required id="rname">
+                    </div>
+                    <div class="input-group">
+                        <label>Employee ID</label>
+                        <input type="text" required id="rid">
+                    </div>
+                    <div class="input-group">
+                        <label>Password</label>
+                        <input type="password" required id="rpass">
+                    </div>
+                    <div class="input-group">
+                        <label>Department</label>
+                        <select id="rdept" required>
+                            <option value="">Select</option>
+                            <option>IT</option>
+                            <option>HR</option>
+                            <option>Finance</option>
+                            <option>Sales</option>
+                            <option>Marketing</option>
+                        </select>
+                    </div>
+                    <div class="input-group">
+                        <label>Position</label>
+                        <input type="text" required id="rpos">
+                    </div>
+                    <div class="input-group" style="text-align:center">
+                        <video id="vid"></video>
+                        <canvas id="reg-canvas" class="hidden"></canvas>
+                        <img id="face-preview" src="#" class="photo-preview hidden">
+                        <button type="button" class="btn-wide" id="cap-btn" style="margin-top:8px;">Capture Face</button>
+                        <span class="status" id="cap-status"></span>
+                    </div>
+                    <button class="btn-wide" id="submit-reg" type="submit">Register Employee</button>
+                    <button type="button" class="btn-wide btn-gray" id="back-login">← Back to Login</button>
+                </form>
+            </div>
+            </div>
+        `;
+        let faceBase64 = null;
+        let stream = null;
+        // Camera logic for reg
+        document.getElementById('cap-btn').onclick = async ()=>{
+            if(!stream) {
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: "user"}});
+                    document.getElementById('vid').srcObject = stream;
+                    document.getElementById('vid').play();
+                    document.getElementById('cap-status').textContent = "Show face and click Capture again.";
+                } catch(e) {
+                    notify("Camera access denied!","error");
+                    return;
+                }
+            } else {
+                // Capture
+                const vid = document.getElementById('vid');
+                const canvas = document.getElementById('reg-canvas');
+                canvas.width = vid.videoWidth; canvas.height = vid.videoHeight;
+                canvas.getContext('2d').drawImage(vid,0,0);
+                faceBase64 = canvas.toDataURL('image/jpeg',.9);
+                facePhoto = faceBase64;
+                document.getElementById('face-preview').src = faceBase64;
+                document.getElementById('face-preview').classList.remove('hidden');
+                document.getElementById('cap-status').textContent = "Face captured!";
+            }
+        };
+        document.getElementById('back-login').onclick = ()=>{
+            if(stream) { stream.getTracks().forEach(t=>t.stop()); }
+            renderLogin();
+        };
+        document.getElementById('reg-form').onsubmit = (e)=>{
+            e.preventDefault();
+            const name = document.getElementById('rname').value.trim();
+            const id = document.getElementById('rid').value.trim();
+            const pass = document.getElementById('rpass').value;
+            const department = document.getElementById('rdept').value;
+            const position = document.getElementById('rpos').value.trim();
+            if (employees.find(u=>u.id===id)) { notify("ID already exists!","error"); return; }
+            if(!faceBase64) { notify("Capture face first!","error"); return; }
+            employees.push({ id, name, pass, department, position, photo:faceBase64 });
+            save('employees', employees);
+            notify("Registered successfully!","success");
+            if(stream) { stream.getTracks().forEach(t=>t.stop()); }
+            renderLogin();
+        };
+    }
+
+    // Attendance Panel
+    function renderAttendance() {
+        document.getElementById('app').innerHTML = `
+            <div class="centered-container">
+            <div class="card" style="max-width:540px;">
+                <div class="brand">Welcome, ${currentUser.name}</div>
+                <div class="status" style="margin-bottom:14px;">
+                    Department: ${currentUser.department} | Position: ${currentUser.position}
+                </div>
+                <video id="att-video" style="width:100%;max-width:420px;margin:auto;display:block;"></video>
+                <canvas id="att-canvas" class="hidden"></canvas>
+                <div class="face-info">Face camera active... Look directly to mark <span id="att-mode">IN/OUT</span></div>
+                <div id="att-action-status" class="status"></div>
+                <button class="btn-wide export-btn" id="export-my-log">Export My Attendances</button>
+                <button class="btn-wide logout-btn" id="logout-btn" style="margin-top:6px;">Logout</button>
+                <table class="attendance-table">
+                  <thead>
+                    <tr><th>Date</th><th>IN</th><th>OUT</th><th>Hours</th><th>Status</th></tr>
+                  </thead>
+                  <tbody id="ta-body"></tbody>
+                </table>
+            </div>
+            </div>
+        `;
+        // Camera flow
+        const attVid = document.getElementById('att-video');
+        let attStream = null;
+        let markedToday = attendances.find(a=>a.empid===currentUser.id && a.date===new Date().toDateString());
+        let sessionMode = (!markedToday || !markedToday.timeIn) ? "IN" : (markedToday && !markedToday.timeOut) ? "OUT":"DONE";
+        document.getElementById('att-mode').innerText = (sessionMode==="IN")?"IN":"OUT";
+        // Start camera and recognition simulation
+        navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}})
+        .then(st=>{
+            attStream = st; attVid.srcObject=st; attVid.play();
+        });
+
+        attVid.onplaying = function(){
+            let tries = 0;
+            let ticking = setInterval(function() {
+                // Fake recognition: always recognize after a pause
+                tries++; if (tries<10) return; 
+                clearInterval(ticking);
+                // Do punch in/out (simulated face recog)
+                let recIn = (!markedToday || !markedToday.timeIn);
+                let now = new Date();
+                if (recIn) {
+                    attendances.push({
+                        empid: currentUser.id,
+                        date: now.toDateString(),
+                        timeIn: now.toISOString(),
+                        timeOut:null,
+                        duration:null
+                    });
+                    save('attendances', attendances);
+                    markedToday = attendances.find(a=>a.empid===currentUser.id && a.date===now.toDateString());
+                    sessionMode = 'OUT';
+                    document.getElementById('att-action-status').textContent = `IN: ${formatTime(now)}`;
+                    document.getElementById('att-mode').innerText = "OUT";
+                }
+                else if (markedToday && !markedToday.timeOut) {
+                    markedToday.timeOut = now.toISOString();
+                    markedToday.duration = (((new Date(markedToday.timeOut))- (new Date(markedToday.timeIn))) / (1000*60*60)).toFixed(2);
+                    save('attendances', attendances);
+                    sessionMode='DONE';
+                    document.getElementById('att-action-status').textContent = `OUT: ${formatTime(now)} | Hours: ${markedToday.duration}`;
+                    document.getElementById('att-mode').innerText = "DONE";
+                }
+                else { document.getElementById('att-action-status').textContent="Already done for today."; }
+
+            },850);
+        };
+
+        // Populate table
+        updateAttTable();
+
+        document.getElementById('export-my-log').onclick = ()=>{
+            let logs = attendances.filter(a=>a.empid===currentUser.id);
+            let csv = "Date,Time In,Time Out,Hours\n"+logs.map(r=>`${r.date},${formatTime(r.timeIn)},${formatTime(r.timeOut)},${r.duration||''}`).join("\n");
+            let blob = new Blob([csv],{type:'text/csv'});
+            let a = document.createElement('a');
+            a.href= URL.createObjectURL(blob); a.download = `attendance_${currentUser.id}.csv`; a.click();
+        };
+
+        document.getElementById('logout-btn').onclick = ()=>{
+            if(attStream) attStream.getTracks().forEach(t=>t.stop());
+            currentUser=null;
+            facePhoto=null;
+            renderLogin();
+        };
+
+        function updateAttTable() {
+            let logs = attendances.filter(a=>a.empid===currentUser.id)
+                .sort( (a,b)=> (new Date(b.date))-(new Date(a.date)) );
+            let t = logs.map(a=>`<tr>
+                <td>${a.date}</td>
+                <td>${formatTime(a.timeIn)}</td>
+                <td>${formatTime(a.timeOut)}</td>
+                <td>${a.duration||'-'}</td>
+                <td>${a.timeOut?'OUT':a.timeIn?'IN': '-'}</td>
+            </tr>`).join('');
+            document.getElementById('ta-body').innerHTML = t || `<tr><td colspan=5>No records</td></tr>`;
+        }
+    }
+
+    renderLogin();
+
+    // Register service worker for PWA
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('service-worker.js');
+    }
+    </script>
+</body>
+</html>
